@@ -4,5 +4,8 @@ import PackageDescription
 let package = Package(
     name: "GPUMonitor",
     platforms: [.macOS(.v14)],
-    targets: [.executableTarget(name: "GPUMonitor")]
+    targets: [
+        .executableTarget(name: "GPUMonitor"),
+        .testTarget(name: "GPUMonitorTests", dependencies: ["GPUMonitor"]),
+    ]
 )

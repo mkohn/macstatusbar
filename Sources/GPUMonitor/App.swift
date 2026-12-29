@@ -1,36 +1,73 @@
+import OSLog
 import ServiceManagement
 import SwiftUI
 
+let log = Logger(subsystem: "local.gpumonitor", category: "app")
+
 @main
 struct GPUMonitorApp: App {
-    @StateObject private var stats = StatsModel()
-    @StateObject private var pulls = PullRequestModel()
-
-    init() { LoginItem.enableOnFirstLaunch() }
+    @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
 
     var body: some Scene {
         MenuBarExtra {
-            DropdownView(stats: stats, pulls: pulls)
+            DropdownView(stats: delegate.stats, pulls: delegate.pulls)
         } label: {
-            BarLabel(stats: stats, pulls: pulls)
+            BarLabel(readings: delegate.stats.bar, pulls: delegate.pulls)
         }
         .menuBarExtraStyle(.window)
     }
 }
 
+/// Owns the models, so a new sample redraws only the views that show it, not the whole scene.
+@MainActor
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    let stats = StatsModel()
+    let pulls = PullRequestModel()
+    private var window: NSWindow?
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        LoginItem.enableOnFirstLaunch()
+        Notifier.shared.start()
+    }
+
+    /// macOS hides menu bar items that don't fit. Opening the app again shows the same
+    /// controls in a window, so Settings and Quit are always reachable.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        if window == nil {
+            let content = NSHostingController(rootView: DropdownView(stats: stats, pulls: pulls))
+            let window = NSWindow(contentViewController: content)
+            window.title = "GPU Monitor"
+            window.styleMask = [.titled, .closable]
+            window.isReleasedWhenClosed = false
+            window.center()
+            self.window = window
+        }
+        NSApp.activate(ignoringOtherApps: true)
+        window?.makeKeyAndOrderFront(nil)
+        return false
+    }
+}
+
 enum BarSetting {
     static let cpu = "showCPU", gpu = "showGPU", memory = "showMemory", pulls = "showPulls"
+    static let defaultValue = true
 }
 
 struct BarLabel: View {
-    @ObservedObject var stats: StatsModel
+    @ObservedObject var readings: BarReadings
     @ObservedObject var pulls: PullRequestModel
-    @AppStorage(BarSetting.cpu) private var showCPU = true
-    @AppStorage(BarSetting.gpu) private var showGPU = true
-    @AppStorage(BarSetting.memory) private var showMemory = true
-    @AppStorage(BarSetting.pulls) private var showPulls = true
+    @AppStorage(BarSetting.cpu) private var showCPU = BarSetting.defaultValue
+    @AppStorage(BarSetting.gpu) private var showGPU = BarSetting.defaultValue
+    @AppStorage(BarSetting.memory) private var showMemory = BarSetting.defaultValue
+    @AppStorage(BarSetting.pulls) private var showPulls = BarSetting.defaultValue
 
     var body: some View {
+        let text = barText(
+            cpu: showCPU ? readings.values.cpu : nil,
+            gpu: showGPU ? readings.values.gpu : nil,
+            memory: showMemory ? readings.values.memory : nil,
+            pulls: showPulls ? pullCountText(pulls.mine?.issueCount, failed: pulls.error != nil) : nil
+        )
         if text.isEmpty {
             Image(systemName: "gauge.with.dots.needle.50percent")
                 .accessibilityLabel("GPU Monitor")
@@ -38,44 +75,59 @@ struct BarLabel: View {
             Text(text).monospacedDigit()
         }
     }
+}
 
-    private var text: String {
-        var parts: [String] = []
-        if showCPU { parts.append("CPU " + padded(stats.latest?.cpu)) }
-        if showGPU { parts.append("GPU " + padded(stats.latest?.gpu)) }
-        if showMemory { parts.append("MEM " + padded(stats.latest?.memory)) }
-        if showPulls { parts.append("PR " + (pulls.mine.map { "\($0.issueCount)" } ?? "–")) }
-        return parts.joined(separator: "  ")
-    }
+/// Nil parts are hidden. Percentages are padded with a digit-width space so the item
+/// doesn't jump around at 9% → 10%.
+func barText(cpu: String?, gpu: String?, memory: String?, pulls: String?) -> String {
+    func padded(_ text: String) -> String { text.count < 3 ? "\u{2007}" + text : text }
+    return [
+        cpu.map { "CPU " + padded($0) },
+        gpu.map { "GPU " + padded($0) },
+        memory.map { "MEM " + padded($0) },
+        pulls.map { "PR " + $0 },
+    ].compactMap { $0 }.joined(separator: "  ")
+}
 
-    /// Pads with a digit-width space so the item doesn't jump around at 9% → 10%.
-    private func padded(_ value: Double?) -> String {
-        let text = percent(value)
-        return text.count < 3 ? "\u{2007}" + text : text
-    }
+/// "3!" means the last refresh failed, so the count may be out of date.
+func pullCountText(_ count: Int?, failed: Bool) -> String {
+    (count.map(String.init) ?? "–") + (failed ? "!" : "")
 }
 
 func percent(_ value: Double?) -> String {
     value.map { "\(Int(($0 * 100).rounded()))%" } ?? "–"
 }
 
+@MainActor
 enum LoginItem {
     static var isEnabled: Bool { SMAppService.mainApp.status == .enabled }
+    static var needsApproval: Bool { SMAppService.mainApp.status == .requiresApproval }
 
-    /// On by default, but only once installed: a build folder is not a stable login path.
+    /// A build folder is not a stable login path: the next build deletes it.
+    private static var isInstalled: Bool {
+        Bundle.main.bundleURL.deletingLastPathComponent().lastPathComponent == "Applications"
+    }
+
+    /// On by default, but tried only once, so it never overrides a later choice to turn it off.
     static func enableOnFirstLaunch() {
         let key = "didSetUpLoginItem"
-        let parent = Bundle.main.bundleURL.deletingLastPathComponent().lastPathComponent
-        guard parent == "Applications", !UserDefaults.standard.bool(forKey: key) else { return }
+        guard isInstalled, !UserDefaults.standard.bool(forKey: key) else { return }
+        UserDefaults.standard.set(true, forKey: key)
         do {
             try SMAppService.mainApp.register()
-            UserDefaults.standard.set(true, forKey: key)
         } catch {
-            NSLog("Could not enable start at login: \(error)")
+            log.error("Could not enable start at login: \(error.localizedDescription, privacy: .public)")
         }
     }
 
-    static func set(_ enabled: Bool) throws {
-        if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+    /// Returns a message if the change didn't take effect.
+    static func set(_ enabled: Bool) -> String? {
+        if enabled, !isInstalled { return "Move GPU Monitor to the Applications folder first." }
+        do {
+            if enabled { try SMAppService.mainApp.register() } else { try SMAppService.mainApp.unregister() }
+        } catch {
+            if !needsApproval { return error.localizedDescription }
+        }
+        return enabled && needsApproval ? "Allow GPU Monitor under Login Items in System Settings." : nil
     }
 }

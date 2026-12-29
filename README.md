@@ -1,0 +1,84 @@
+# macstatusbar
+
+A small macOS menu bar app that shows CPU, GPU and memory use, plus your open GitHub pull requests. The app itself is called **GPU Monitor**.
+
+## Features
+
+- **Menu bar:** live CPU, GPU and memory percentages and your open pull request count. You can hide any of them.
+- **Dropdown:** a two-minute chart for each metric, updated every 2 seconds while it's open. A metric turns red at 80% or more.
+- **Pull requests:** the ones you opened, plus those in any repos you choose to watch, with check and review status. The list refreshes every 2 minutes, and clicking a pull request opens it in your browser. If a refresh fails, the count in the menu bar gets a `!` to show it may be out of date.
+- **Notifications:** optional alerts when checks finish or a review arrives on your own pull requests, and when a new one opens in a repo you watch. Turn them on in Settings.
+- **Start at login:** turned on the first time you open the app from an `Applications` folder. You can turn it off in Settings.
+
+It has no third-party package dependencies and doesn't need administrator rights.
+
+## Requirements
+
+- macOS 14 or later
+- Swift 5.9 or later to build (Xcode, or the Command Line Tools: `xcode-select --install`)
+- [GitHub CLI](https://cli.github.com), for pull requests only:
+
+  ```bash
+  brew install gh
+  gh auth login
+  ```
+
+The app looks for `gh` in `/opt/homebrew/bin`, `/usr/local/bin` and `/opt/local/bin`.
+
+## Build and install
+
+```bash
+git clone https://github.com/mkohn/macstatusbar.git
+cd macstatusbar
+./scripts/build.sh --install
+```
+
+This builds the app, replaces any copy in `/Applications`, and opens it. To build `build/GPUMonitor.app` without installing it, leave out `--install`.
+
+The build targets the architecture of the Mac you run it on.
+
+If the menu bar is too full to show the app, open it again from Applications to get the same controls in a window.
+
+### Prebuilt app
+
+The [Build workflow](.github/workflows/build.yml) stores a zipped Apple silicon build with each run for 30 days. To get one, sign in to GitHub, open a run in the [Actions tab](https://github.com/mkohn/macstatusbar/actions), and download it from **Artifacts**.
+
+These builds aren't notarized, so macOS blocks a downloaded copy the first time you open it. To allow it, go to **System Settings > Privacy & Security** and choose **Open Anyway**.
+
+## Watching repos
+
+Open the dropdown, choose **Settings**, and enter a repo as `owner/name` or a github.com URL. Your `gh` account must have access to it.
+
+Each list shows up to 30 pull requests, most recently updated first.
+
+## Development
+
+```bash
+swift test
+```
+
+Every pull request, and every push to `main`, runs the unit tests, builds the app, and scans the commit history for secrets with [gitleaks](https://github.com/gitleaks/gitleaks).
+
+## How it works
+
+| File | Purpose |
+| --- | --- |
+| `App.swift` | App entry point, menu bar label, start at login |
+| `SystemStats.swift` | CPU and memory readings from the kernel, GPU readings from IOKit |
+| `GitHub.swift` | Pull request queries, run through `gh` |
+| `Notifications.swift` | Works out what changed and sends notifications |
+| `DropdownView.swift` | Dropdown and settings |
+
+- **Memory** counts app, wired and compressed memory.
+- **GPU** is the utilization the graphics driver reports. With more than one GPU, the busiest is shown. A dash means there is no reading.
+- **GitHub access** uses your existing `gh` sign-in. The app doesn't read or store your token.
+
+## Uninstall
+
+1. In Settings, turn off **Start at login**.
+2. Quit the app and delete `/Applications/GPUMonitor.app`.
+3. Remove its preferences:
+
+   ```bash
+   defaults delete local.gpumonitor
+   ```
