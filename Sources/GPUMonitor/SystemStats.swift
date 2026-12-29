@@ -61,57 +61,119 @@ enum SystemReader {
     }
 }
 
+/// Share of time the CPU was busy between two readings. Nil if there is nothing to compare,
+/// or if a counter wrapped (they are 32-bit in the kernel).
+func cpuUsage(from old: SystemReader.CPUTicks, to new: SystemReader.CPUTicks) -> Double? {
+    guard new.total > old.total, new.busy >= old.busy else { return nil }
+    return min(Double(new.busy - old.busy) / Double(new.total - old.total), 1)
+}
+
+struct Sample {
+    /// Seconds on a clock that keeps counting during sleep.
+    let time: TimeInterval
+    var cpu: Double?
+    var gpu: Double?
+    var memoryUsed: UInt64?
+
+    var memory: Double? {
+        memoryUsed.map { Double($0) / Double(ProcessInfo.processInfo.physicalMemory) }
+    }
+}
+
+/// The menu bar text. Publishes only when a displayed value changes, and at most every other
+/// sample, because redrawing a menu bar item costs far more than taking a sample.
+@MainActor
+final class BarReadings: ObservableObject {
+    struct Values: Equatable { var cpu = "–", gpu = "–", memory = "–" }
+
+    @Published private(set) var values = Values()
+    private var skipNext = false
+
+    func update(_ sample: Sample) {
+        // The first sample has no CPU reading, so it doesn't delay the second.
+        if skipNext { skipNext = false; return }
+        skipNext = sample.cpu != nil
+        let new = Values(cpu: percent(sample.cpu), gpu: percent(sample.gpu), memory: percent(sample.memory))
+        if new != values { values = new }
+    }
+}
+
 @MainActor
 final class StatsModel: ObservableObject {
-    struct Sample: Identifiable {
-        let id: Int
-        var cpu: Double?
-        var gpu: Double?
-        var memory: Double?
-    }
+    nonisolated static let interval: TimeInterval = 2
+    nonisolated static let window: TimeInterval = 120
 
-    static let interval: TimeInterval = 2
-    static let capacity = 60 // two minutes
-
+    /// Updated only while a view is on screen; sampling itself never stops.
     @Published private(set) var history: [Sample] = []
-    @Published private(set) var memoryUsed: UInt64 = 0
-    let memoryTotal = ProcessInfo.processInfo.physicalMemory
+    let bar = BarReadings()
 
     var latest: Sample? { history.last }
 
+    private var samples: [Sample] = []
+    private var visibleViews: Set<ObjectIdentifier> = []
     private var previousTicks = SystemReader.cpuTicks()
-    private var nextID = 0
+    private var hasLoggedMissingGPU = false
     private var timer: Timer?
 
     init() {
         let timer = Timer(timeInterval: Self.interval, repeats: true) { [weak self] _ in
             MainActor.assumeIsolated { self?.sample() }
         }
-        timer.tolerance = 0.2
+        timer.tolerance = 0.5
         // .common keeps updates flowing while the dropdown is being used.
         RunLoop.main.add(timer, forMode: .common)
         self.timer = timer
+        sample()
+    }
+
+    func setVisible(_ visible: Bool, view: ObjectIdentifier) {
+        if visible { visibleViews.insert(view) } else { visibleViews.remove(view) }
+        if visible { history = samples }
     }
 
     func sample() {
         var cpu: Double?
-        if let now = SystemReader.cpuTicks() {
-            // Counters are 32-bit in the kernel and can wrap; skip that sample.
-            if let old = previousTicks, now.total > old.total, now.busy >= old.busy {
-                cpu = min(Double(now.busy - old.busy) / Double(now.total - old.total), 1)
-            }
-            previousTicks = now
+        if let ticks = SystemReader.cpuTicks() {
+            cpu = previousTicks.flatMap { cpuUsage(from: $0, to: ticks) }
+            previousTicks = ticks
         }
-        let used = SystemReader.memoryUsed()
-        if let used { memoryUsed = used }
-
-        history.append(Sample(
-            id: nextID,
+        let sample = Sample(
+            time: Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9,
             cpu: cpu,
             gpu: SystemReader.gpuUsage(),
-            memory: used.map { Double($0) / Double(memoryTotal) }
-        ))
-        nextID += 1
-        if history.count > Self.capacity { history.removeFirst(history.count - Self.capacity) }
+            memoryUsed: SystemReader.memoryUsed()
+        )
+        if sample.gpu == nil, !hasLoggedMissingGPU {
+            hasLoggedMissingGPU = true
+            log.notice("No GPU utilization reading is available")
+        }
+        samples.append(sample)
+        samples.removeAll { $0.time < sample.time - Self.window }
+        bar.update(sample)
+        if !visibleViews.isEmpty { history = samples }
     }
+}
+
+struct ChartPoint: Equatable {
+    /// Position across the chart, 0...1. The newest sample is at 1.
+    let x: Double
+    let y: Double
+}
+
+/// Splits readings into separate lines wherever one is missing or time was skipped (sleep).
+func chartSegments(_ readings: [(time: TimeInterval, value: Double?)]) -> [[ChartPoint]] {
+    guard let end = readings.last?.time else { return [] }
+    var segments: [[ChartPoint]] = []
+    var previous: TimeInterval?
+    for (time, value) in readings {
+        guard let value else { previous = nil; continue }
+        let point = ChartPoint(x: 1 - (end - time) / StatsModel.window, y: value)
+        if let previous, time - previous <= StatsModel.interval * 3 {
+            segments[segments.count - 1].append(point)
+        } else {
+            segments.append([point])
+        }
+        previous = time
+    }
+    return segments
 }
