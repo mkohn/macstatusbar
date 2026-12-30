@@ -294,7 +294,7 @@ struct SettingsView: View {
                 repoList
             }
             HStack {
-                TextField("owner/name", text: $newRepo).textFieldStyle(.roundedBorder).onSubmit(add)
+                TextField("owner/name or owner/*", text: $newRepo).textFieldStyle(.roundedBorder).onSubmit(add)
                     .disabled(pulls.isAdding)
                 if pulls.isAdding { ProgressView().controlSize(.mini) }
                 Button("Add", action: add).disabled(newRepo.isEmpty || pulls.isAdding)

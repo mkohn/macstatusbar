@@ -83,12 +83,13 @@ import Testing
         ("github.com/cli/cli?tab=readme#top", "cli/cli"),
         ("git@github.com:cli/cli.git", "cli/cli"),
         ("ssh://git@github.com/a_b/c.d", "a_b/c.d"),
+        ("mkohn/*", "mkohn/*"),
     ])
     func acceptsRepo(input: String, expected: String) {
         #expect(GitHub.parseRepo(input) == expected)
     }
 
-    @Test(arguments: ["", "cli", "cli/", "cli/..", "cli/.", "cli/.git", "a b/c", "o/n author:x",
+    @Test(arguments: ["", "cli", "cli/", "cli/..", "cli/.", "cli/.git", "a b/c", "*", "*/*", "*/cli", "cli/c*", "cli/**", "o/n author:x",
                       "github.com/cli", "https://gitlab.com/a/b"])
     func rejectsRepo(input: String) {
         #expect(GitHub.parseRepo(input) == nil)
@@ -112,6 +113,21 @@ import Testing
         #expect(result.mine?.nodes.map(\.number) == [1])
         #expect(result.watched == nil)
         #expect(result.warning == "Could not resolve to a Repository")
+    }
+
+    @Test func ownerWildcardSearchesAllTheirRepos() {
+        #expect(GitHub.searchTerm("a/b") == "repo:a/b")
+        #expect(GitHub.searchTerm("a/*") == "user:a")
+        let query = GitHub.query(repos: ["a/b", "c/*"])
+        #expect(query.contains("$name0") && !query.contains("$name1"))
+        #expect(query.contains("repo1: repositoryOwner(login: $owner1)"))
+    }
+
+    @Test func missingOwnerGivesAWarning() throws {
+        let json = #"{"data":{"mine":{"issueCount":0,"nodes":[]},"watched":null,"repo0":{},"repo1":null}}"#
+        let result = try GitHub.parse(output(json), repos: ["a/*", "gone/*"])
+        #expect(result.warning == "No GitHub user or organization is named gone.")
+        #expect(result.mine != nil)
     }
 
     @Test func failuresGiveReadableMessages() {
@@ -312,7 +328,7 @@ private final class MemoryDefaults: UserDefaults {
         let model = PullRequestModel(defaults: defaults(), automatic: false, fetch: { _ in GitHub.Result() },
                                      resolve: { _ in throw Offline() })
         #expect(await !model.add(repo: "nope"))
-        #expect(model.addError == "Use the form owner/name.")
+        #expect(model.addError == "Use owner/name, or owner/* for all of an owner's repos.")
         #expect(await !model.add(repo: "a/b"))
         #expect(model.addError == "Couldn't add a/b: offline")
         #expect(model.repos.isEmpty && !model.isAdding)
