@@ -17,6 +17,12 @@ import Testing
         #expect(MetricRow.isHigh(1))
     }
 
+    @Test func versionShowsTheCommit() {
+        #expect(versionText(["CFBundleShortVersionString": "1.2", "GPUMonitorCommit": "abc1234"]) == "Version 1.2 (abc1234)")
+        #expect(versionText(["CFBundleShortVersionString": "1.2"]) == "Version 1.2")
+        #expect(versionText(nil) == "Development build")
+    }
+
     @Test func barTextShowsOnlyChosenParts() {
         #expect(barText(cpu: "9%", gpu: "10%", memory: nil, pulls: "3") == "CPU \u{2007}9%  GPU 10%  PR 3")
         #expect(barText(cpu: nil, gpu: nil, memory: nil, pulls: nil).isEmpty)
@@ -121,6 +127,14 @@ import Testing
         let query = GitHub.query(repos: ["a/b", "c/*"])
         #expect(query.contains("$name0") && !query.contains("$name1"))
         #expect(query.contains("repo1: repositoryOwner(login: $owner1)"))
+    }
+
+    @Test func watchedReposLimitBothLists() {
+        let all = GitHub.searches(repos: [])
+        #expect(all.mine.hasSuffix("sort:updated-desc author:@me") && all.watched == nil)
+        let some = GitHub.searches(repos: ["a/b", "c/*"])
+        #expect(some.mine.hasSuffix(" repo:a/b user:c author:@me"))
+        #expect(some.watched?.hasSuffix(" repo:a/b user:c -author:@me") == true)
     }
 
     @Test func missingOwnerGivesAWarning() throws {
@@ -318,7 +332,7 @@ private final class MemoryDefaults: UserDefaults {
         model.refresh()
         #expect(await model.add(repo: "a/b"))
         #expect(await model.add(repo: "c/d"))
-        #expect(model.watched == nil)
+        #expect(model.watched == nil && model.mine == nil)
         await settle(model)
         #expect(requests == [[], ["a/b", "c/d"]])
         #expect(model.watched?.issueCount == 2)

@@ -190,9 +190,9 @@ struct PullRequestsView: View {
             }
             if !pulls.repos.isEmpty {
                 if let watched = pulls.watched {
-                    section("Watched repos", watched, showAuthor: true)
+                    section("Opened by others", watched, showAuthor: true)
                 } else if pulls.mine != nil {
-                    Text("Watched repos").font(.caption).foregroundStyle(.secondary)
+                    Text("Opened by others").font(.caption).foregroundStyle(.secondary)
                     Text(pulls.isLoading ? "Loading…" : "Unavailable").font(.caption).foregroundStyle(.tertiary)
                 }
             }
@@ -288,6 +288,10 @@ struct SettingsView: View {
                 Toggle("PRs", isOn: $showPulls)
             }
             Text("Watched repos").font(.caption).foregroundStyle(.secondary)
+            if pulls.repos.isEmpty {
+                Text("None yet, so your pull requests from every repo are shown.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             if pulls.repos.count > 5 {
                 ScrollView { repoList }.frame(height: 130)
             } else {
@@ -308,6 +312,8 @@ struct SettingsView: View {
             if LoginItem.needsApproval {
                 Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
             }
+            Text(versionText(Bundle.main.infoDictionary))
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
         }
         .toggleStyle(.checkbox)
         .onAppear { startAtLogin = LoginItem.isEnabled }

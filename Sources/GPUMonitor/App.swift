@@ -94,6 +94,13 @@ func pullCountText(_ count: Int?, failed: Bool) -> String {
     (count.map(String.init) ?? "–") + (failed ? "!" : "")
 }
 
+/// "Version 1.2 (73bade7)". The commit is recorded by scripts/build.sh.
+func versionText(_ info: [String: Any]?) -> String {
+    guard let version = info?["CFBundleShortVersionString"] as? String else { return "Development build" }
+    let commit = (info?["GPUMonitorCommit"] as? String).map { " (\($0))" } ?? ""
+    return "Version \(version)\(commit)"
+}
+
 func percent(_ value: Double?) -> String {
     value.map { "\(Int(($0 * 100).rounded()))%" } ?? "–"
 }

@@ -81,21 +81,26 @@ enum GitHub {
     static func isWebLink(_ url: URL) -> Bool { url.scheme == "https" && url.host() == "github.com" }
 
     static func fetch(repos: [String]) async throws -> Result {
-        let base = "is:pr is:open archived:false sort:updated-desc"
-        // GitHub treats several of these terms as "any of these". Writing OR returns nothing.
-        let watched = ([base] + repos.map(searchTerm)).joined(separator: " ")
+        let searches = searches(repos: repos)
         var arguments = [
             "api", "graphql", "--hostname", "github.com",
             "-f", "query=\(query(repos: repos))",
-            "-f", "mine=\(base) author:@me",
+            "-f", "mine=\(searches.mine)",
         ]
-        if !repos.isEmpty { arguments += ["-f", "watched=\(watched)"] }
+        if let watched = searches.watched { arguments += ["-f", "watched=\(watched)"] }
         for (index, repo) in repos.enumerated() {
             let parts = repo.split(separator: "/", maxSplits: 1)
             arguments += ["-f", "owner\(index)=\(parts[0])"]
             if owner(of: repo) == nil { arguments += ["-f", "name\(index)=\(parts[1])"] }
         }
         return try parse(await gh(arguments), repos: repos)
+    }
+
+    /// Watched repos limit both lists. With none, `mine` covers every repo.
+    static func searches(repos: [String]) -> (mine: String, watched: String?) {
+        // GitHub treats several repo terms as "any of these". Writing OR returns nothing.
+        let base = (["is:pr is:open archived:false sort:updated-desc"] + repos.map(searchTerm)).joined(separator: " ")
+        return ("\(base) author:@me", repos.isEmpty ? nil : "\(base) -author:@me")
     }
 
     /// The owner in "owner/*", which means all of that owner's repos. Nil for a single repo.
@@ -389,17 +394,8 @@ final class PullRequestModel: ObservableObject {
         Task {
             do {
                 let result = try await fetch(requested)
-                let events = pullRequestEvents(
-                    mine: (mine, result.mine),
-                    watched: (watched, requested == repos ? result.watched : nil),
-                    lastUpdated: lastUpdated
-                )
-                if !events.isEmpty, defaults.bool(forKey: Notifier.settingKey) { notify(events) }
-                if let list = result.mine { mine = list }
-                if requested == repos { watched = result.watched }
-                warning = result.warning
-                setError(result.mine == nil ? result.warning ?? "Your pull requests couldn't be loaded." : nil)
-                if result.mine != nil { lastUpdated = Date() }
+                // If the repos changed meanwhile, this answers the wrong question; another is queued.
+                if requested == repos { apply(result) }
             } catch {
                 warning = nil
                 setError(error.localizedDescription)
@@ -416,6 +412,20 @@ final class PullRequestModel: ObservableObject {
                 }
             }
         }
+    }
+
+    private func apply(_ result: GitHub.Result) {
+        let events = pullRequestEvents(
+            mine: (mine, result.mine), watched: (watched, result.watched), lastUpdated: lastUpdated
+        )
+        if !events.isEmpty, defaults.bool(forKey: Notifier.settingKey) { notify(events) }
+        if let list = result.mine {
+            mine = list
+            lastUpdated = Date()
+        }
+        watched = result.watched
+        warning = result.warning
+        setError(result.mine == nil ? result.warning ?? "Your pull requests couldn't be loaded." : nil)
     }
 
     private func setError(_ message: String?) {
@@ -453,7 +463,9 @@ final class PullRequestModel: ObservableObject {
 
     private func save(_ list: [String]) {
         repos = list
-        watched = nil // The old results no longer match the list.
+        // The old results no longer match the list.
+        mine = nil
+        watched = nil
         defaults.set(list, forKey: Self.reposKey)
         refresh()
     }
