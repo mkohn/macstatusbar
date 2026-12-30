@@ -17,6 +17,12 @@ import Testing
         #expect(MetricRow.isHigh(1))
     }
 
+    @Test func versionShowsTheCommit() {
+        #expect(versionText(["CFBundleShortVersionString": "1.2", "GPUMonitorCommit": "abc1234"]) == "Version 1.2 (abc1234)")
+        #expect(versionText(["CFBundleShortVersionString": "1.2"]) == "Version 1.2")
+        #expect(versionText(nil) == "Development build")
+    }
+
     @Test func barTextShowsOnlyChosenParts() {
         #expect(barText(cpu: "9%", gpu: "10%", memory: nil, pulls: "3") == "CPU \u{2007}9%  GPU 10%  PR 3")
         #expect(barText(cpu: nil, gpu: nil, memory: nil, pulls: nil).isEmpty)

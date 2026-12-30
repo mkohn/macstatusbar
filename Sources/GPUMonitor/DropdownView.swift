@@ -290,7 +290,7 @@ struct SettingsView: View {
             Text("Watched repos").font(.caption).foregroundStyle(.secondary)
             if pulls.repos.isEmpty {
                 Text("None yet, so your pull requests from every repo are shown.")
-                    .font(.caption).foregroundStyle(.tertiary)
+                    .font(.caption).foregroundStyle(.secondary)
             }
             if pulls.repos.count > 5 {
                 ScrollView { repoList }.frame(height: 130)
@@ -312,6 +312,8 @@ struct SettingsView: View {
             if LoginItem.needsApproval {
                 Button("Open Login Items Settings") { SMAppService.openSystemSettingsLoginItems() }
             }
+            Text(versionText(Bundle.main.infoDictionary))
+                .font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
         }
         .toggleStyle(.checkbox)
         .onAppear { startAtLogin = LoginItem.isEnabled }
