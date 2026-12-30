@@ -6,7 +6,7 @@ A small macOS menu bar app that shows CPU, GPU and memory use, plus your open Gi
 
 - **Menu bar:** live CPU, GPU and memory percentages and your open pull request count. You can hide any of them.
 - **Dropdown:** a two-minute chart for each metric, updated every 2 seconds while it's open. A metric turns red at 80% or more.
-- **Pull requests:** the ones you opened, plus those in any repos you choose to watch, with check and review status. The list refreshes every 2 minutes, and clicking a pull request opens it in your browser. If a refresh fails, the count in the menu bar gets a `!` to show it may be out of date.
+- **Pull requests:** open ones in the repos you choose to watch, split into yours and other people's, with check and review status. Until you watch a repo, it shows yours from every repo. The list refreshes every 2 minutes, and clicking a pull request opens it in your browser. If a refresh fails, the count in the menu bar gets a `!` to show it may be out of date.
 - **Notifications:** optional alerts when checks finish or a review arrives on your own pull requests, and when a new one opens in a repo you watch. Turn them on in Settings.
 - **Start at login:** turned on the first time you open the app from an `Applications` folder. You can turn it off in Settings.
 
@@ -48,6 +48,8 @@ These builds aren't notarized, so macOS blocks a downloaded copy the first time 
 ## Watching repos
 
 Open the dropdown, choose **Settings**, and enter a repo as `owner/name` or a github.com URL. To watch every repo that belongs to a user or organization, enter `owner/*`. Your `gh` account must have access to it.
+
+The watched repos filter everything: the lists, the count in the menu bar (your own open pull requests), and notifications.
 
 Each list shows up to 30 pull requests, most recently updated first.
 

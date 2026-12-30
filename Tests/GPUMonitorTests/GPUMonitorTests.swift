@@ -123,6 +123,14 @@ import Testing
         #expect(query.contains("repo1: repositoryOwner(login: $owner1)"))
     }
 
+    @Test func watchedReposLimitBothLists() {
+        let all = GitHub.searches(repos: [])
+        #expect(all.mine.hasSuffix("sort:updated-desc author:@me") && all.watched == nil)
+        let some = GitHub.searches(repos: ["a/b", "c/*"])
+        #expect(some.mine.hasSuffix(" repo:a/b user:c author:@me"))
+        #expect(some.watched?.hasSuffix(" repo:a/b user:c -author:@me") == true)
+    }
+
     @Test func missingOwnerGivesAWarning() throws {
         let json = #"{"data":{"mine":{"issueCount":0,"nodes":[]},"watched":null,"repo0":{},"repo1":null}}"#
         let result = try GitHub.parse(output(json), repos: ["a/*", "gone/*"])
@@ -318,7 +326,7 @@ private final class MemoryDefaults: UserDefaults {
         model.refresh()
         #expect(await model.add(repo: "a/b"))
         #expect(await model.add(repo: "c/d"))
-        #expect(model.watched == nil)
+        #expect(model.watched == nil && model.mine == nil)
         await settle(model)
         #expect(requests == [[], ["a/b", "c/d"]])
         #expect(model.watched?.issueCount == 2)
