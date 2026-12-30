@@ -47,7 +47,7 @@ These builds aren't notarized, so macOS blocks a downloaded copy the first time 
 
 ## Watching repos
 
-Open the dropdown, choose **Settings**, and enter a repo as `owner/name` or a github.com URL. Your `gh` account must have access to it.
+Open the dropdown, choose **Settings**, and enter a repo as `owner/name` or a github.com URL. To watch every repo that belongs to a user or organization, enter `owner/*`. Your `gh` account must have access to it.
 
 Each list shows up to 30 pull requests, most recently updated first.
 

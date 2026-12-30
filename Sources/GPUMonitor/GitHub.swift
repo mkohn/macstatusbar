@@ -82,23 +82,40 @@ enum GitHub {
 
     static func fetch(repos: [String]) async throws -> Result {
         let base = "is:pr is:open archived:false sort:updated-desc"
-        // GitHub treats several repo: terms as "any of these". Writing OR returns nothing.
-        let watched = ([base] + repos.map { "repo:\($0)" }).joined(separator: " ")
+        // GitHub treats several of these terms as "any of these". Writing OR returns nothing.
+        let watched = ([base] + repos.map(searchTerm)).joined(separator: " ")
         var arguments = [
             "api", "graphql", "--hostname", "github.com",
-            "-f", "query=\(query(repoCount: repos.count))",
+            "-f", "query=\(query(repos: repos))",
             "-f", "mine=\(base) author:@me",
         ]
         if !repos.isEmpty { arguments += ["-f", "watched=\(watched)"] }
         for (index, repo) in repos.enumerated() {
             let parts = repo.split(separator: "/", maxSplits: 1)
-            arguments += ["-f", "owner\(index)=\(parts[0])", "-f", "name\(index)=\(parts[1])"]
+            arguments += ["-f", "owner\(index)=\(parts[0])"]
+            if owner(of: repo) == nil { arguments += ["-f", "name\(index)=\(parts[1])"] }
         }
-        return try parse(await gh(arguments))
+        return try parse(await gh(arguments), repos: repos)
     }
 
-    /// Checks that a repo exists and is visible, returning its canonical name.
+    /// The owner in "owner/*", which means all of that owner's repos. Nil for a single repo.
+    static func owner(of repo: String) -> String? {
+        repo.hasSuffix("/*") ? String(repo.dropLast(2)) : nil
+    }
+
+    /// `user:` matches organizations too.
+    static func searchTerm(_ repo: String) -> String {
+        owner(of: repo).map { "user:\($0)" } ?? "repo:\(repo)"
+    }
+
+    /// Checks that a repo or owner exists and is visible, returning its canonical name.
     static func resolve(repo: String) async throws -> String {
+        if let owner = owner(of: repo) {
+            struct Response: Decodable { let login: String }
+            let output = try await gh(["api", "--hostname", "github.com", "users/\(owner)"])
+            guard output.status == 0 else { throw GitHubError(message: failureMessage(output)) }
+            return try decode(Response.self, from: output.stdout).login + "/*"
+        }
         struct Response: Decodable { let full_name: String }
         let output = try await gh(["api", "--hostname", "github.com", "repos/\(repo)"])
         guard output.status == 0 else { throw GitHubError(message: failureMessage(output)) }
@@ -106,13 +123,20 @@ enum GitHub {
     }
 
     /// Search silently ignores repos it can't see, so each one is also looked up by name.
-    private static func query(repoCount: Int) -> String {
-        let indices = 0..<repoCount
-        let variables = indices.map { ", $owner\($0): String!, $name\($0): String!" }.joined()
-        let lookups = indices.map { "  repo\($0): repository(owner: $owner\($0), name: $name\($0)) { nameWithOwner }" }
-        let watched = repoCount > 0 ? "  watched: search(query: $watched, type: ISSUE, first: 30) { ...list }" : ""
+    static func query(repos: [String]) -> String {
+        var variables = "", lookups: [String] = []
+        for (index, repo) in repos.enumerated() {
+            variables += ", $owner\(index): String!"
+            if owner(of: repo) == nil {
+                variables += ", $name\(index): String!"
+                lookups.append("  repo\(index): repository(owner: $owner\(index), name: $name\(index)) { nameWithOwner }")
+            } else {
+                lookups.append("  repo\(index): repositoryOwner(login: $owner\(index)) { login }")
+            }
+        }
+        let watched = !repos.isEmpty ? "  watched: search(query: $watched, type: ISSUE, first: 30) { ...list }" : ""
         return """
-        query($mine: String!\(repoCount > 0 ? ", $watched: String!" : "")\(variables)) {
+        query($mine: String!\(!repos.isEmpty ? ", $watched: String!" : "")\(variables)) {
           mine: search(query: $mine, type: ISSUE, first: 30) { ...list }
         \(watched)
         \(lookups.joined(separator: "\n"))
@@ -132,7 +156,7 @@ enum GitHub {
 
     /// `gh` exits with an error if GitHub reports any problem, even alongside usable
     /// results, so the output is read before the exit status is trusted.
-    static func parse(_ output: CommandOutput) throws -> Result {
+    static func parse(_ output: CommandOutput, repos: [String] = []) throws -> Result {
         struct Response: Decodable {
             struct Body: Decodable { let mine: PullRequestList?; let watched: PullRequestList? }
             struct Problem: Decodable { let message: String }
@@ -143,16 +167,27 @@ enum GitHub {
             throw GitHubError(message: failureMessage(output))
         }
         let response = try decode(Response.self, from: output.stdout)
-        let problem = response.errors?.first.map { summary($0.message) }
+        let problem = response.errors?.first.map { summary($0.message) } ?? missingOwner(in: output.stdout, repos: repos)
         guard let data = response.data, data.mine != nil || data.watched != nil else {
             throw GitHubError(message: problem ?? failureMessage(output))
         }
         return Result(mine: data.mine, watched: data.watched, warning: problem)
     }
 
-    /// Accepts "owner/name", or a github.com web or SSH address. Returns "owner/name".
+    /// GitHub reports a missing repo as an error, but a missing owner only as null.
+    private static func missingOwner(in data: Data, repos: [String]) -> String? {
+        let response = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+        let results = response?["data"] as? [String: Any]
+        for (index, repo) in repos.enumerated() where results?["repo\(index)"] is NSNull {
+            if let owner = owner(of: repo) { return "No GitHub user or organization is named \(owner)." }
+        }
+        return nil
+    }
+
+    /// Accepts "owner/name", "owner/*", or a github.com web or SSH address. Returns "owner/name"
+    /// or "owner/*". Partial patterns such as "owner/a*" aren't possible: GitHub can't search by them.
     static func parseRepo(_ input: String) -> String? {
-        let pattern = #/(?:(?:https?://)?(?:www\.)?github\.com/|(?:ssh://)?git@github\.com[:/])?([a-z0-9_-]+)/([a-z0-9._-]+)(?:[/?#].*)?/#
+        let pattern = #/(?:(?:https?://)?(?:www\.)?github\.com/|(?:ssh://)?git@github\.com[:/])?([a-z0-9_-]+)/([a-z0-9._-]+|\*)(?:[/?#].*)?/#
             .ignoresCase()
         let text = input.trimmingCharacters(in: .whitespacesAndNewlines)
         guard let match = text.wholeMatch(of: pattern) else { return nil }
@@ -399,7 +434,7 @@ final class PullRequestModel: ObservableObject {
         guard !isAdding else { return false }
         addError = nil
         guard let name = GitHub.parseRepo(input) else {
-            addError = "Use the form owner/name."
+            addError = "Use owner/name, or owner/* for all of an owner's repos."
             return false
         }
         isAdding = true
