@@ -41,9 +41,11 @@ If the menu bar is too full to show the app, open it again from Applications to 
 
 ### Prebuilt app
 
-The [Build workflow](.github/workflows/build.yml) stores a zipped Apple silicon build with each run for 30 days. To get one, sign in to GitHub, open a run in the [Actions tab](https://github.com/mkohn/macstatusbar/actions), and download it from **Artifacts**.
+Download [GPUMonitor.zip](https://github.com/mkohn/macstatusbar/releases/latest/download/GPUMonitor.zip) from the latest [release](https://github.com/mkohn/macstatusbar/releases), unzip it, and move the app to `/Applications`. It needs an Apple silicon Mac.
 
 These builds aren't notarized, so macOS blocks a downloaded copy the first time you open it. To allow it, go to **System Settings > Privacy & Security** and choose **Open Anyway**.
+
+The [Build workflow](.github/workflows/build.yml) also keeps a zipped build of every run for 30 days, under **Artifacts** in the [Actions tab](https://github.com/mkohn/macstatusbar/actions). You need to be signed in to GitHub to download those.
 
 ## Watching repos
 
@@ -60,6 +62,17 @@ swift test
 ```
 
 Every pull request, and every push to `main`, runs the unit tests, builds the app, and scans the commit history for secrets with [gitleaks](https://github.com/gitleaks/gitleaks).
+
+### Releasing
+
+Push a version tag for a commit on `main`:
+
+```bash
+git tag v1.2
+git push origin v1.2
+```
+
+The workflow tests and builds that commit, then publishes a release with the app attached. The app's version number comes from the tag.
 
 ## How it works
 

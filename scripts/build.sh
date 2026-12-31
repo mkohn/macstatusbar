@@ -11,7 +11,11 @@ case "${1:-}" in
 esac
 
 BUNDLE_ID=local.gpumonitor
-COMMIT=$(git describe --always --dirty 2>/dev/null || echo unknown)
+COMMIT=$(git describe --always --dirty --exclude '*' 2>/dev/null || echo unknown)
+# The version is the latest release tag, such as v1.2. Without one it's 0.0.
+TAG=$(git describe --tags --abbrev=0 --match 'v[0-9]*' 2>/dev/null || true)
+VERSION=${TAG#v}
+VERSION=${VERSION:-0.0}
 BUILD=$(date -u +%Y%m%d.%H%M)
 
 swift build -c release
@@ -27,7 +31,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleName</key><string>GPU Monitor</string>
   <key>CFBundleExecutable</key><string>GPUMonitor</string>
   <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>1.2</string>
+  <key>CFBundleShortVersionString</key><string>$VERSION</string>
   <key>CFBundleVersion</key><string>$BUILD</string>
   <key>GPUMonitorCommit</key><string>$COMMIT</string>
   <key>LSMinimumSystemVersion</key><string>14.0</string>
@@ -36,7 +40,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 PLIST
 codesign --force --options runtime --sign - "$APP"
 codesign --verify --strict "$APP"
-echo "Built $APP ($COMMIT)"
+echo "Built $APP $VERSION ($COMMIT)"
 
 $INSTALL || exit 0
 
