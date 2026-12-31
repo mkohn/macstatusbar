@@ -16,8 +16,16 @@ struct DropdownView: View {
             MetricRow(name: "GPU", history: readings(\.gpu), color: .purple, detail: gpuDetail)
             MetricRow(name: "Memory", history: readings(\.memory), color: .green, detail: memoryDetail)
             Divider()
-            // Settings replaces the PR list so the dropdown always fits on a laptop screen.
-            if showSettings { SettingsView(pulls: pulls) } else { PullRequestsView(pulls: pulls) }
+            // Settings replaces the GitHub lists so the dropdown always fits on a laptop screen.
+            if showSettings {
+                SettingsView(pulls: pulls)
+            } else {
+                PullRequestsView(pulls: pulls)
+                if !pulls.repos.isEmpty {
+                    Divider()
+                    MainBranchesView(pulls: pulls)
+                }
+            }
             Divider()
             HStack {
                 Button(showSettings ? "Hide Settings" : "Settings") { showSettings.toggle() }
@@ -266,12 +274,80 @@ struct PullRequestRow: View {
     }
 }
 
+struct MainBranchesView: View {
+    @ObservedObject var pulls: PullRequestModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("GitHub Actions on main").fontWeight(.medium)
+                Spacer()
+                if pulls.branches != nil {
+                    let count = runCountText(pulls.branches)
+                    Text(count.map { "\($0) running" } ?? "Nothing running")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+            if let branches = pulls.branches {
+                if branches.isEmpty {
+                    Text("No runs").font(.caption).foregroundStyle(.tertiary)
+                } else if branches.count > 3 {
+                    ScrollView { rows(branches).frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 124)
+                } else {
+                    rows(branches)
+                }
+            } else {
+                Text(pulls.isLoading ? "Loading…" : "Unavailable").font(.caption).foregroundStyle(.tertiary)
+            }
+        }
+    }
+
+    private func rows(_ branches: [MainBranch]) -> some View {
+        VStack(alignment: .leading, spacing: 8) { ForEach(branches) { MainBranchRow(branch: $0) } }
+    }
+}
+
+struct MainBranchRow: View {
+    let branch: MainBranch
+    @Environment(\.openURL) private var openURL
+
+    private var run: MainBranch.Run { branch.runs[0] }
+
+    var body: some View {
+        Button { if GitHub.isWebLink(run.url) { openURL(run.url) } } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Image(systemName: icon.name).foregroundStyle(icon.color).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(branch.repo).lineLimit(1).truncationMode(.middle)
+                    Text(branch.summary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Spacer(minLength: 0)
+            }
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("\(branch.repo), \(branch.branch): \(branch.summary)")
+    }
+
+    private var icon: (name: String, color: Color) {
+        switch run.state {
+        case .running: ("play.circle.fill", .blue)
+        case .queued: ("clock.fill", .orange)
+        case .waiting: ("pause.circle.fill", .orange)
+        case .failed: ("xmark.circle.fill", .red)
+        case .passed: ("checkmark.circle.fill", .green)
+        case .other: ("minus.circle", .secondary)
+        }
+    }
+}
+
 struct SettingsView: View {
     @ObservedObject var pulls: PullRequestModel
     @AppStorage(BarSetting.cpu) private var showCPU = BarSetting.defaultValue
     @AppStorage(BarSetting.gpu) private var showGPU = BarSetting.defaultValue
     @AppStorage(BarSetting.memory) private var showMemory = BarSetting.defaultValue
     @AppStorage(BarSetting.pulls) private var showPulls = BarSetting.defaultValue
+    @AppStorage(BarSetting.runs) private var showRuns = BarSetting.defaultValue
     @LocalState private var startAtLogin = LoginItem.isEnabled
     @LocalState private var loginError: String?
     @AppStorage(Notifier.settingKey) private var notifies = false
@@ -281,11 +357,12 @@ struct SettingsView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Show in menu bar").font(.caption).foregroundStyle(.secondary)
-            HStack(spacing: 14) {
+            HStack(spacing: 9) {
                 Toggle("CPU", isOn: $showCPU)
                 Toggle("GPU", isOn: $showGPU)
                 Toggle("Memory", isOn: $showMemory)
                 Toggle("PRs", isOn: $showPulls)
+                Toggle("Runs", isOn: $showRuns).help("GitHub Actions running on main, shown only when there are some")
             }
             Text("Watched repos").font(.caption).foregroundStyle(.secondary)
             if pulls.repos.isEmpty {

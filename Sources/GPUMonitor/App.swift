@@ -49,7 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 enum BarSetting {
-    static let cpu = "showCPU", gpu = "showGPU", memory = "showMemory", pulls = "showPulls"
+    static let cpu = "showCPU", gpu = "showGPU", memory = "showMemory", pulls = "showPulls", runs = "showRuns"
     static let defaultValue = true
 }
 
@@ -60,13 +60,15 @@ struct BarLabel: View {
     @AppStorage(BarSetting.gpu) private var showGPU = BarSetting.defaultValue
     @AppStorage(BarSetting.memory) private var showMemory = BarSetting.defaultValue
     @AppStorage(BarSetting.pulls) private var showPulls = BarSetting.defaultValue
+    @AppStorage(BarSetting.runs) private var showRuns = BarSetting.defaultValue
 
     var body: some View {
         let text = barText(
             cpu: showCPU ? readings.values.cpu : nil,
             gpu: showGPU ? readings.values.gpu : nil,
             memory: showMemory ? readings.values.memory : nil,
-            pulls: showPulls ? pullCountText(pulls.mine?.issueCount, failed: pulls.error != nil) : nil
+            pulls: showPulls ? pullCountText(pulls.mine?.issueCount, failed: pulls.error != nil) : nil,
+            runs: showRuns && pulls.error == nil ? runCountText(pulls.branches) : nil
         )
         if text.isEmpty {
             Image(systemName: "gauge.with.dots.needle.50percent")
@@ -79,19 +81,26 @@ struct BarLabel: View {
 
 /// Nil parts are hidden. Percentages are padded with a digit-width space so the item
 /// doesn't jump around at 9% → 10%.
-func barText(cpu: String?, gpu: String?, memory: String?, pulls: String?) -> String {
+func barText(cpu: String?, gpu: String?, memory: String?, pulls: String?, runs: String? = nil) -> String {
     func padded(_ text: String) -> String { text.count < 3 ? "\u{2007}" + text : text }
     return [
         cpu.map { "CPU " + padded($0) },
         gpu.map { "GPU " + padded($0) },
         memory.map { "MEM " + padded($0) },
         pulls.map { "PR " + $0 },
+        runs.map { "RUN " + $0 },
     ].compactMap { $0 }.joined(separator: "  ")
 }
 
 /// "3!" means the last refresh failed, so the count may be out of date.
 func pullCountText(_ count: Int?, failed: Bool) -> String {
     (count.map(String.init) ?? "–") + (failed ? "!" : "")
+}
+
+/// Nil when nothing is running, so it takes no space in the menu bar.
+func runCountText(_ branches: [MainBranch]?) -> String? {
+    let count = (branches ?? []).map(\.activeCount).reduce(0, +)
+    return count > 0 ? String(count) : nil
 }
 
 /// "Version 1.2 (73bade7)". The commit is recorded by scripts/build.sh.
