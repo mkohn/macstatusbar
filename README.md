@@ -84,3 +84,7 @@ Every pull request, and every push to `main`, runs the unit tests, builds the ap
    ```bash
    defaults delete local.gpumonitor
    ```
+
+## License
+
+[MIT](LICENSE)
