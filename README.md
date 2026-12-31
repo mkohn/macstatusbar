@@ -1,12 +1,13 @@
 # macstatusbar
 
-A small macOS menu bar app that shows CPU, GPU and memory use, plus your open GitHub pull requests. The app itself is called **GPU Monitor**.
+A small macOS menu bar app that shows CPU, GPU and memory use, plus your open GitHub pull requests and what GitHub Actions is running. The app itself is called **GPU Monitor**.
 
 ## Features
 
 - **Menu bar:** live CPU, GPU and memory percentages and your open pull request count. You can hide any of them.
 - **Dropdown:** a two-minute chart for each metric, updated every 2 seconds while it's open. A metric turns red at 80% or more.
 - **Pull requests:** open ones in the repos you choose to watch, split into yours and other people's, with check and review status. Until you watch a repo, it shows yours from every repo. The list refreshes every 2 minutes, and clicking a pull request opens it in your browser. If a refresh fails, the count in the menu bar gets a `!` to show it may be out of date.
+- **GitHub Actions:** the state of the default branch in every repo you watch, with running and failed ones first. The menu bar shows how many are running, such as `RUN 2`, and nothing when there are none. Clicking a repo opens the run.
 - **Notifications:** optional alerts when checks finish or a review arrives on your own pull requests, and when a new one opens in a repo you watch. Turn them on in Settings.
 - **Start at login:** turned on the first time you open the app from an `Applications` folder. You can turn it off in Settings.
 
@@ -16,7 +17,7 @@ It has no third-party package dependencies and doesn't need administrator rights
 
 - macOS 14 or later
 - Swift 5.9 or later to build (Xcode, or the Command Line Tools: `xcode-select --install`)
-- [GitHub CLI](https://cli.github.com), for pull requests only:
+- [GitHub CLI](https://cli.github.com), for pull requests and GitHub Actions:
 
   ```bash
   brew install gh
@@ -55,6 +56,8 @@ The watched repos filter everything: the lists, the count in the menu bar (your 
 
 Each list shows up to 30 pull requests, most recently updated first.
 
+GitHub Actions covers the latest commit on each default branch. For `owner/*`, it looks at the 50 repos pushed to most recently and skips archived ones. Results of Dependabot's own update checks are left out, but they count while running.
+
 ## Development
 
 ```bash
@@ -82,6 +85,7 @@ The workflow tests and builds that commit, then publishes a release with the app
 | `SystemStats.swift` | CPU and memory readings from the kernel, GPU readings from IOKit |
 | `GitHub.swift` | Pull request queries, run through `gh` |
 | `Notifications.swift` | Works out what changed and sends notifications |
+| `MainBranches.swift` | GitHub Actions state of default branches |
 | `DropdownView.swift` | Dropdown and settings |
 
 - **Memory** counts app, wired and compressed memory.

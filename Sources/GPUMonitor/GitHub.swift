@@ -73,6 +73,8 @@ enum GitHub {
     struct Result {
         var mine: PullRequestList?
         var watched: PullRequestList?
+        /// Nil if they couldn't be loaded or no repos are watched.
+        var branches: [MainBranch]?
         /// Set when GitHub returned only part of what was asked for.
         var warning: String?
     }
@@ -80,7 +82,23 @@ enum GitHub {
     /// Only ever open GitHub pages, whatever a response says.
     static func isWebLink(_ url: URL) -> Bool { url.scheme == "https" && url.host() == "github.com" }
 
+    /// Two requests, so slow or failing Actions results never cost you the pull requests.
     static func fetch(repos: [String]) async throws -> Result {
+        guard !repos.isEmpty else { return try await fetchPulls(repos: repos) }
+        async let pulls = fetchPulls(repos: repos)
+        async let branches = fetchBranches(repos: repos)
+        var result = try await pulls
+        do {
+            let (list, warning) = try await branches
+            result.branches = list
+            result.warning = result.warning ?? warning
+        } catch {
+            result.warning = result.warning ?? "GitHub Actions: \(error.localizedDescription)"
+        }
+        return result
+    }
+
+    private static func fetchPulls(repos: [String]) async throws -> Result {
         let searches = searches(repos: repos)
         var arguments = [
             "api", "graphql", "--hostname", "github.com",
@@ -88,12 +106,22 @@ enum GitHub {
             "-f", "mine=\(searches.mine)",
         ]
         if let watched = searches.watched { arguments += ["-f", "watched=\(watched)"] }
-        for (index, repo) in repos.enumerated() {
+        return try parse(await gh(arguments + repoArguments(repos)), repos: repos)
+    }
+
+    /// Values for the variables declared by `repoVariables`.
+    static func repoArguments(_ repos: [String]) -> [String] {
+        repos.enumerated().flatMap { index, repo in
             let parts = repo.split(separator: "/", maxSplits: 1)
-            arguments += ["-f", "owner\(index)=\(parts[0])"]
-            if owner(of: repo) == nil { arguments += ["-f", "name\(index)=\(parts[1])"] }
+            return ["-f", "owner\(index)=\(parts[0])"]
+                + (owner(of: repo) == nil ? ["-f", "name\(index)=\(parts[1])"] : [])
         }
-        return try parse(await gh(arguments), repos: repos)
+    }
+
+    static func repoVariables(_ repos: [String]) -> [String] {
+        repos.enumerated().flatMap { index, repo in
+            ["$owner\(index): String!"] + (owner(of: repo) == nil ? ["$name\(index): String!"] : [])
+        }
     }
 
     /// Watched repos limit both lists. With none, `mine` covers every repo.
@@ -129,19 +157,15 @@ enum GitHub {
 
     /// Search silently ignores repos it can't see, so each one is also looked up by name.
     static func query(repos: [String]) -> String {
-        var variables = "", lookups: [String] = []
-        for (index, repo) in repos.enumerated() {
-            variables += ", $owner\(index): String!"
-            if owner(of: repo) == nil {
-                variables += ", $name\(index): String!"
-                lookups.append("  repo\(index): repository(owner: $owner\(index), name: $name\(index)) { nameWithOwner }")
-            } else {
-                lookups.append("  repo\(index): repositoryOwner(login: $owner\(index)) { login }")
-            }
+        let variables = ["$mine: String!"] + (repos.isEmpty ? [] : ["$watched: String!"]) + repoVariables(repos)
+        let lookups = repos.enumerated().map { index, repo in
+            owner(of: repo) == nil
+                ? "  repo\(index): repository(owner: $owner\(index), name: $name\(index)) { nameWithOwner }"
+                : "  repo\(index): repositoryOwner(login: $owner\(index)) { login }"
         }
         let watched = !repos.isEmpty ? "  watched: search(query: $watched, type: ISSUE, first: 30) { ...list }" : ""
         return """
-        query($mine: String!\(!repos.isEmpty ? ", $watched: String!" : "")\(variables)) {
+        query(\(variables.joined(separator: ", "))) {
           mine: search(query: $mine, type: ISSUE, first: 30) { ...list }
         \(watched)
         \(lookups.joined(separator: "\n"))
@@ -204,7 +228,7 @@ enum GitHub {
 
     // MARK: Running gh
 
-    private static func gh(_ arguments: [String]) async throws -> CommandOutput {
+    static func gh(_ arguments: [String]) async throws -> CommandOutput {
         // Looked up every time, so installing gh takes effect without a restart.
         let paths = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh", "/opt/local/bin/gh"]
         guard let path = paths.first(where: FileManager.default.isExecutableFile(atPath:)) else {
@@ -240,7 +264,7 @@ enum GitHub {
     }
 
     /// First line only, and short enough for the dropdown.
-    private static func summary(_ text: String) -> String {
+    static func summary(_ text: String) -> String {
         let line = text.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
         let trimmed = line.trimmingCharacters(in: .whitespaces)
         return trimmed.count > 200 ? trimmed.prefix(200) + "…" : trimmed
@@ -323,6 +347,7 @@ final class PullRequestModel: ObservableObject {
     /// Nil until loaded. `mine` survives a failed refresh; check `error` before trusting it.
     @Published private(set) var mine: PullRequestList?
     @Published private(set) var watched: PullRequestList?
+    @Published private(set) var branches: [MainBranch]?
     @Published private(set) var error: String?
     @Published private(set) var warning: String?
     @Published private(set) var lastUpdated: Date?
@@ -377,12 +402,14 @@ final class PullRequestModel: ObservableObject {
 
     /// With the count hidden and notifications off, opening the dropdown refreshes instead.
     private func refreshIfShown() {
-        let showsCount = defaults.object(forKey: BarSetting.pulls) as? Bool ?? BarSetting.defaultValue
+        let showsCount = [BarSetting.pulls, BarSetting.runs].contains {
+            defaults.object(forKey: $0) as? Bool ?? BarSetting.defaultValue
+        }
         if showsCount || defaults.bool(forKey: Notifier.settingKey) { refresh() }
     }
 
     func refreshIfOld() {
-        if error != nil || lastUpdated.map({ Date().timeIntervalSince($0) > 60 }) ?? true { refresh() }
+        if error != nil || lastUpdated.map({ Date().timeIntervalSince($0) > 30 }) ?? true { refresh() }
     }
 
     func refresh() {
@@ -424,6 +451,7 @@ final class PullRequestModel: ObservableObject {
             lastUpdated = Date()
         }
         watched = result.watched
+        branches = result.branches
         warning = result.warning
         setError(result.mine == nil ? result.warning ?? "Your pull requests couldn't be loaded." : nil)
     }
@@ -466,6 +494,7 @@ final class PullRequestModel: ObservableObject {
         // The old results no longer match the list.
         mine = nil
         watched = nil
+        branches = nil
         defaults.set(list, forKey: Self.reposKey)
         refresh()
     }

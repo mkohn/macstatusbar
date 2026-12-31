@@ -173,6 +173,82 @@ import Testing
     }
 }
 
+@Suite struct MainBranchTests {
+    private func suite(_ workflow: String, _ status: String, _ conclusion: String? = nil, minute: Int,
+                       branch: String = "main") -> String {
+        """
+        {"status":"\(status)","conclusion":\(conclusion.map { "\"\($0)\"" } ?? "null"),"branch":{"name":"\(branch)"},
+         "workflowRun":{"url":"https://github.com/a/b/actions/runs/\(minute)",
+         "createdAt":"2026-12-31T10:\(minute):00Z","workflow":{"name":"\(workflow)"}}}
+        """
+    }
+
+    private func repo(_ name: String, _ suites: String...) -> String {
+        """
+        {"nameWithOwner":"\(name)","defaultBranchRef":{"name":"main","target":{"checkSuites":{"nodes":[\(suites.joined(separator: ","))]}}}}
+        """
+    }
+
+    private func parse(_ json: String, status: Int32 = 0) throws -> (branches: [MainBranch], warning: String?) {
+        try GitHub.parseBranches(CommandOutput(status: status, stdout: Data(json.utf8)))
+    }
+
+    private func branches(_ repos: String...) throws -> [MainBranch] {
+        try parse(#"{"data":{"repo0":{"repositories":{"nodes":[\#(repos.joined(separator: ","))]}}}}"#).branches
+    }
+
+    @Test func runningComesFirstAndIsCounted() throws {
+        let list = try branches(
+            repo("a/passed", suite("CI", "COMPLETED", "SUCCESS", minute: 50)),
+            repo("a/failed", suite("CI", "COMPLETED", "FAILURE", minute: 10)),
+            repo("a/busy", suite("CI", "COMPLETED", "FAILURE", minute: 11), suite("Deploy", "QUEUED", minute: 13),
+                 suite("Tests", "IN_PROGRESS", minute: 12)))
+        #expect(list.map(\.repo) == ["a/busy", "a/failed", "a/passed"])
+        #expect(list[0].runs.map(\.workflow) == ["Tests", "Deploy", "CI"])
+        #expect(list[0].summary.hasPrefix("Tests running since "))
+        #expect(list.map(\.summary).suffix(2) == ["CI failed", "Passed"])
+        #expect(runCountText(list) == "2")
+    }
+
+    @Test func onlyTheLatestRunOfAWorkflowCounts() throws {
+        let fixed = try branches(repo("a/b", suite("CI", "COMPLETED", "SUCCESS", minute: 20),
+                                      suite("CI", "COMPLETED", "FAILURE", minute: 10)))
+        #expect(fixed.first?.runs.map(\.state) == [.passed])
+        #expect(runCountText(fixed) == nil)
+    }
+
+    @Test func otherBranchesAndDependabotResultsAreLeftOut() throws {
+        #expect(try branches(
+            repo("a/b", suite("CI", "IN_PROGRESS", minute: 10, branch: "feature")),
+            repo("a/c", suite("Dependabot Updates", "COMPLETED", "FAILURE", minute: 10)),
+            repo("a/d")).isEmpty)
+        #expect(try branches(repo("a/c", suite("Dependabot Updates", "IN_PROGRESS", minute: 10))).count == 1)
+    }
+
+    @Test func waitingForApprovalIsNotRunning() throws {
+        let list = try branches(repo("a/b", suite("Deploy", "WAITING", minute: 10)))
+        #expect(list.first?.summary == "Deploy waiting for approval")
+        #expect(runCountText(list) == nil)
+    }
+
+    @Test func missingReposKeepTheRest() throws {
+        let one = repo("a/b", suite("CI", "COMPLETED", "SUCCESS", minute: 10))
+        let result = try parse("""
+        {"data":{"repo0":\(one),"repo1":null,"repo2":{"repositories":{"nodes":[\(one),null,
+         {"nameWithOwner":"a/empty","defaultBranchRef":null}]}}},"errors":[{"message":"Could not resolve"}]}
+        """, status: 1)
+        #expect(result.branches.map(\.repo) == ["a/b"])
+        #expect(result.warning == "Could not resolve")
+        #expect(throws: GitHubError.self) { try parse("<html>", status: 1) }
+    }
+
+    @Test func queryUsesNamesOnlyForSingleRepos() {
+        let query = GitHub.branchQuery(repos: ["a/b", "c/*"])
+        #expect(query.contains("query($owner0: String!, $name0: String!, $owner1: String!)"))
+        #expect(GitHub.repoArguments(["a/b", "c/*"]) == ["-f", "owner0=a", "-f", "name0=b", "-f", "owner1=c"])
+    }
+}
+
 @Suite struct NotificationTests {
     private let checked = Date(timeIntervalSince1970: 1_800_000_000)
 
