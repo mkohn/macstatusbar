@@ -5,10 +5,11 @@ A small macOS menu bar app that shows CPU, GPU and memory use, plus your open Gi
 ## Features
 
 - **Menu bar:** live CPU, GPU and memory percentages and your open pull request count. You can hide any of them.
-- **Dropdown:** a two-minute chart for each metric, updated every 2 seconds while it's open. A metric turns red at 80% or more.
-- **Pull requests:** open ones in the repos you choose to watch, split into yours and other people's, with check and review status. Until you watch a repo, it shows yours from every repo. The list refreshes every 2 minutes, and clicking a pull request opens it in your browser. If a refresh fails, the count in the menu bar gets a `!` to show it may be out of date.
+- **Dropdown:** a two-minute chart for each metric, updated every 2 seconds while it's open. CPU and GPU turn red at 80% or more. Memory follows macOS memory pressure instead: orange when it's elevated and red when it's critical.
+- **Pull requests:** open ones in the repos you choose to watch, split into those waiting for your review, yours and other people's, with check, review and merge conflict status. Yours also say when they're ready to merge. Until you watch a repo, it shows yours and your review requests from every repo. The list refreshes every 2 minutes, and clicking a pull request opens it in your browser. If a refresh fails, the count in the menu bar gets a `!` to show it may be out of date.
 - **GitHub Actions:** the state of the default branch in every repo you watch, with running and failed ones first. The menu bar shows how many are running, such as `RUN 2`, and nothing when there are none. Clicking a repo opens the run.
-- **Notifications:** optional alerts when checks finish or a review arrives on your own pull requests, and when a new one opens in a repo you watch. Turn them on in Settings.
+- **Notifications:** optional alerts when checks finish or a review arrives on your own pull requests, when your review is requested, when a new one opens in a repo you watch, and when a default branch there fails or recovers. Turn them on in Settings.
+- **Updates:** the dropdown says when a newer release is available and links to it.
 - **Start at login:** turned on the first time you open the app from an `Applications` folder. You can turn it off in Settings.
 
 It has no third-party package dependencies and doesn't need administrator rights.
@@ -86,6 +87,7 @@ The workflow tests and builds that commit, then publishes a release with the app
 | `GitHub.swift` | Pull request queries, run through `gh` |
 | `Notifications.swift` | Works out what changed and sends notifications |
 | `MainBranches.swift` | GitHub Actions state of default branches |
+| `Updates.swift` | Checks for a newer release |
 | `DropdownView.swift` | Dropdown and settings |
 
 - **Memory** counts app, wired and compressed memory.

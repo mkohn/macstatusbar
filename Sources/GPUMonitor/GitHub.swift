@@ -25,7 +25,15 @@ struct PullRequest: Decodable, Identifiable {
     let commits: Commits?
     let createdAt: String?
     let reviews: Reviews?
+    let mergeable: String?
+    let mergeStateStatus: String?
 
+    enum MergeState { case conflicts, ready, other }
+    /// GitHub works this out lazily, so it can be unknown until a later refresh.
+    var mergeState: MergeState {
+        if mergeable == "CONFLICTING" { return .conflicts }
+        return !isDraft && ["CLEAN", "HAS_HOOKS"].contains(mergeStateStatus) ? .ready : .other
+    }
     var id: URL { url }
     var checkResult: CheckResult {
         switch commits?.nodes?.first??.commit.statusCheckRollup?.state {
@@ -73,6 +81,8 @@ enum GitHub {
     struct Result {
         var mine: PullRequestList?
         var watched: PullRequestList?
+        /// Open pull requests waiting for your review.
+        var requested: PullRequestList?
         /// Nil if they couldn't be loaded or no repos are watched.
         var branches: [MainBranch]?
         /// Set when GitHub returned only part of what was asked for.
@@ -104,6 +114,7 @@ enum GitHub {
             "api", "graphql", "--hostname", "github.com",
             "-f", "query=\(query(repos: repos))",
             "-f", "mine=\(searches.mine)",
+            "-f", "requested=\(searches.requested)",
         ]
         if let watched = searches.watched { arguments += ["-f", "watched=\(watched)"] }
         return try parse(await gh(arguments + repoArguments(repos)), repos: repos)
@@ -125,10 +136,13 @@ enum GitHub {
     }
 
     /// Watched repos limit both lists. With none, `mine` covers every repo.
-    static func searches(repos: [String]) -> (mine: String, watched: String?) {
+    static func searches(repos: [String]) -> (mine: String, watched: String?, requested: String) {
         // GitHub treats several repo terms as "any of these". Writing OR returns nothing.
         let base = (["is:pr is:open archived:false sort:updated-desc"] + repos.map(searchTerm)).joined(separator: " ")
-        return ("\(base) author:@me", repos.isEmpty ? nil : "\(base) -author:@me")
+        // Review requests are listed on their own, so they're left out of `watched`.
+        return ("\(base) author:@me",
+                repos.isEmpty ? nil : "\(base) -author:@me -review-requested:@me",
+                "\(base) review-requested:@me")
     }
 
     /// The owner in "owner/*", which means all of that owner's repos. Nil for a single repo.
@@ -157,7 +171,7 @@ enum GitHub {
 
     /// Search silently ignores repos it can't see, so each one is also looked up by name.
     static func query(repos: [String]) -> String {
-        let variables = ["$mine: String!"] + (repos.isEmpty ? [] : ["$watched: String!"]) + repoVariables(repos)
+        let variables = ["$mine: String!", "$requested: String!"] + (repos.isEmpty ? [] : ["$watched: String!"]) + repoVariables(repos)
         let lookups = repos.enumerated().map { index, repo in
             owner(of: repo) == nil
                 ? "  repo\(index): repository(owner: $owner\(index), name: $name\(index)) { nameWithOwner }"
@@ -167,13 +181,14 @@ enum GitHub {
         return """
         query(\(variables.joined(separator: ", "))) {
           mine: search(query: $mine, type: ISSUE, first: 30) { ...list }
+          requested: search(query: $requested, type: ISSUE, first: 30) { ...list }
         \(watched)
         \(lookups.joined(separator: "\n"))
         }
         fragment list on SearchResultItemConnection {
           issueCount
           nodes { ... on PullRequest {
-            title url number isDraft reviewDecision createdAt
+            title url number isDraft reviewDecision createdAt mergeable mergeStateStatus
             author { login }
             repository { nameWithOwner }
             reviews(last: 1, states: [APPROVED, CHANGES_REQUESTED, COMMENTED]) { nodes { id state author { login } } }
@@ -187,7 +202,7 @@ enum GitHub {
     /// results, so the output is read before the exit status is trusted.
     static func parse(_ output: CommandOutput, repos: [String] = []) throws -> Result {
         struct Response: Decodable {
-            struct Body: Decodable { let mine: PullRequestList?; let watched: PullRequestList? }
+            struct Body: Decodable { let mine, watched, requested: PullRequestList? }
             struct Problem: Decodable { let message: String }
             let data: Body?
             let errors: [Problem]?
@@ -200,7 +215,7 @@ enum GitHub {
         guard let data = response.data, data.mine != nil || data.watched != nil else {
             throw GitHubError(message: problem ?? failureMessage(output))
         }
-        return Result(mine: data.mine, watched: data.watched, warning: problem)
+        return Result(mine: data.mine, watched: data.watched, requested: data.requested, warning: problem)
     }
 
     /// GitHub reports a missing repo as an error, but a missing owner only as null.
@@ -347,6 +362,7 @@ final class PullRequestModel: ObservableObject {
     /// Nil until loaded. `mine` survives a failed refresh; check `error` before trusting it.
     @Published private(set) var mine: PullRequestList?
     @Published private(set) var watched: PullRequestList?
+    @Published private(set) var requested: PullRequestList?
     @Published private(set) var branches: [MainBranch]?
     @Published private(set) var error: String?
     @Published private(set) var warning: String?
@@ -365,6 +381,8 @@ final class PullRequestModel: ObservableObject {
     private var retry: Task<Void, Never>?
     private var failures = 0
     private var needsRefresh = false
+    private var branchAlerts = BranchAlerts()
+    private var branchesChecked: Date?
 
     init(
         defaults: UserDefaults = .standard,
@@ -442,15 +460,21 @@ final class PullRequestModel: ObservableObject {
     }
 
     private func apply(_ result: GitHub.Result) {
-        let events = pullRequestEvents(
-            mine: (mine, result.mine), watched: (watched, result.watched), lastUpdated: lastUpdated
+        var events = pullRequestEvents(
+            mine: (mine, result.mine), watched: (watched, result.watched),
+            requested: (requested, result.requested), lastUpdated: lastUpdated
         )
+        if let list = result.branches {
+            events += branchAlerts.events(for: list, since: branchesChecked)
+            branchesChecked = Date()
+        }
         if !events.isEmpty, defaults.bool(forKey: Notifier.settingKey) { notify(events) }
         if let list = result.mine {
             mine = list
             lastUpdated = Date()
         }
         watched = result.watched
+        requested = result.requested
         branches = result.branches
         warning = result.warning
         setError(result.mine == nil ? result.warning ?? "Your pull requests couldn't be loaded." : nil)
@@ -494,7 +518,10 @@ final class PullRequestModel: ObservableObject {
         // The old results no longer match the list.
         mine = nil
         watched = nil
+        requested = nil
         branches = nil
+        branchAlerts = BranchAlerts()
+        branchesChecked = nil
         defaults.set(list, forKey: Self.reposKey)
         refresh()
     }

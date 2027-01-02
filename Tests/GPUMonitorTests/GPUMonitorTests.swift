@@ -132,9 +132,11 @@ import Testing
     @Test func watchedReposLimitBothLists() {
         let all = GitHub.searches(repos: [])
         #expect(all.mine.hasSuffix("sort:updated-desc author:@me") && all.watched == nil)
+        #expect(all.requested.hasSuffix(" review-requested:@me"))
         let some = GitHub.searches(repos: ["a/b", "c/*"])
         #expect(some.mine.hasSuffix(" repo:a/b user:c author:@me"))
-        #expect(some.watched?.hasSuffix(" repo:a/b user:c -author:@me") == true)
+        #expect(some.watched?.hasSuffix(" repo:a/b user:c -author:@me -review-requested:@me") == true)
+        #expect(some.requested.hasSuffix(" repo:a/b user:c review-requested:@me"))
     }
 
     @Test func missingOwnerGivesAWarning() throws {
@@ -307,6 +309,33 @@ import Testing
         #expect(titles(watched: (old, many)) == ["5 new pull requests"])
     }
 
+    @Test func reviewRequests() throws {
+        let one = try pull(1), two = try pull(2, age: -60)
+        func events(_ old: PullRequestList?, _ new: PullRequestList,
+                    watched: (PullRequestList?, PullRequestList?) = (nil, nil)) -> [String] {
+            pullRequestEvents(mine: (nil, nil), watched: watched, requested: (old, new), lastUpdated: checked).map(\.title)
+        }
+        #expect(events(list(one), list(one, two)) == ["Review requested"])
+        #expect(events(nil, list(one)).isEmpty)
+        // Reviewed: it moves to the others' list, which isn't a new pull request.
+        #expect(events(list(two), list(), watched: (list(), list(two))).isEmpty)
+    }
+
+    @Test(arguments: [
+        ("CONFLICTING", "DIRTY", false, PullRequest.MergeState.conflicts),
+        ("MERGEABLE", "CLEAN", false, .ready),
+        ("MERGEABLE", "CLEAN", true, .other),
+        ("MERGEABLE", "BLOCKED", false, .other),
+        ("UNKNOWN", "UNKNOWN", false, .other),
+    ])
+    func mergeState(mergeable: String, status: String, draft: Bool, expected: PullRequest.MergeState) throws {
+        let json = """
+        {"title":"T","url":"https://github.com/a/b/pull/1","number":1,"isDraft":\(draft),
+         "repository":{"nameWithOwner":"a/b"},"mergeable":"\(mergeable)","mergeStateStatus":"\(status)"}
+        """
+        #expect(try JSONDecoder().decode(PullRequest.self, from: Data(json.utf8)).mergeState == expected)
+    }
+
     @Test(arguments: [true, false]) @MainActor func respectsTheSetting(enabled: Bool) async throws {
         var lists = [list(try pull(1, checks: "PENDING")), list(try pull(1, checks: "SUCCESS"))]
         var sent: [String] = []
@@ -320,6 +349,69 @@ import Testing
             for _ in 0..<500 where model.isLoading { try await Task.sleep(for: .milliseconds(5)) }
         }
         #expect(sent == (enabled ? ["Checks passed"] : []))
+    }
+}
+
+@Suite struct BranchAlertTests {
+    private let checked = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func branch(_ runs: (String, MainBranch.Run.State)..., repo: String = "a/b",
+                        age: TimeInterval = 60) throws -> MainBranch {
+        let url = try #require(URL(string: "https://github.com/a/b/actions/runs/1"))
+        let list = runs.map {
+            MainBranch.Run(workflow: $0.0, state: $0.1, url: url, started: checked.addingTimeInterval(-age))
+        }
+        return try #require(MainBranch(repo: repo, branch: "main", runs: list))
+    }
+
+    @Test func failureAndRecoveryAlertOnce() throws {
+        var alerts = BranchAlerts()
+        func titles(_ branch: MainBranch) -> [String] { alerts.events(for: [branch], since: checked).map(\.title) }
+        #expect(titles(try branch(("CI", .passed))).isEmpty)
+        #expect(titles(try branch(("CI", .failed))) == ["main failed"])
+        #expect(titles(try branch(("CI", .failed))).isEmpty)
+        // A new commit is building, so the old failure isn't listed. That's not a recovery.
+        #expect(titles(try branch(("CI", .running))).isEmpty)
+        #expect(titles(try branch(("Lint", .passed))).isEmpty)
+        #expect(titles(try branch(("CI", .failed))).isEmpty)
+        #expect(titles(try branch(("CI", .passed))) == ["main recovered"])
+    }
+
+    @Test func oldFailuresStayQuiet() throws {
+        var alerts = BranchAlerts()
+        #expect(alerts.events(for: [try branch(("CI", .failed))], since: nil).isEmpty)
+        let old = try branch(("CI", .failed), repo: "a/old", age: 86400)
+        #expect(alerts.events(for: [old], since: checked).isEmpty)
+        let new = try branch(("CI", .failed), repo: "a/new")
+        #expect(alerts.events(for: [new], since: checked).map(\.body) == ["a/new: CI"])
+    }
+}
+
+@Suite @MainActor struct UpdateTests {
+    private func release(_ tag: String) throws -> Release {
+        Release(tag_name: tag, html_url: try #require(URL(string: "https://github.com/a/b/releases/tag/\(tag)")))
+    }
+
+    @Test func comparesVersionsByNumber() throws {
+        #expect(try release("v1.10").isNewer(than: "1.9"))
+        #expect(try release("v1.3.1").isNewer(than: "1.3"))
+        #expect(try !release("v1.3").isNewer(than: "1.3"))
+        #expect(try !release("v1.2").isNewer(than: "1.3"))
+    }
+
+    @Test func offersOnlyNewerReleasesAndNotForDevelopmentBuilds() async throws {
+        let latest = try release("v1.4")
+        var calls = 0
+        let old = UpdateModel(current: "1.3", fetch: { calls += 1; return latest })
+        await old.checkIfOld()
+        await old.checkIfOld()
+        #expect(old.available == latest && calls == 1)
+        let current = UpdateModel(current: "1.4", fetch: { latest })
+        await current.checkIfOld()
+        #expect(current.available == nil)
+        let development = UpdateModel(current: nil, fetch: { calls += 1; return latest })
+        await development.checkIfOld()
+        #expect(development.available == nil && calls == 1)
     }
 }
 
