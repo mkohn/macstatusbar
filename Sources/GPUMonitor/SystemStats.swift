@@ -40,6 +40,14 @@ enum SystemReader {
         return pages * UInt64(getpagesize())
     }
 
+    /// What macOS itself thinks of memory, as Activity Monitor's pressure graph does.
+    static func memoryPressure() -> MemoryPressure? {
+        var level: Int32 = 0
+        var size = MemoryLayout<Int32>.size
+        guard sysctlbyname("kern.memorystatus_vm_pressure_level", &level, &size, nil, 0) == 0 else { return nil }
+        return MemoryPressure(rawValue: level)
+    }
+
     /// Busiest GPU's utilization, 0...1.
     static func gpuUsage() -> Double? {
         var iterator: io_iterator_t = 0
@@ -68,12 +76,16 @@ func cpuUsage(from old: SystemReader.CPUTicks, to new: SystemReader.CPUTicks) ->
     return min(Double(new.busy - old.busy) / Double(new.total - old.total), 1)
 }
 
+/// The kernel's levels.
+enum MemoryPressure: Int32 { case normal = 1, warning = 2, critical = 4 }
+
 struct Sample {
     /// Seconds on a clock that keeps counting during sleep.
     let time: TimeInterval
     var cpu: Double?
     var gpu: Double?
     var memoryUsed: UInt64?
+    var pressure: MemoryPressure?
 
     var memory: Double? {
         memoryUsed.map { Double($0) / Double(ProcessInfo.processInfo.physicalMemory) }
@@ -141,7 +153,8 @@ final class StatsModel: ObservableObject {
             time: Double(clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW)) / 1e9,
             cpu: cpu,
             gpu: SystemReader.gpuUsage(),
-            memoryUsed: SystemReader.memoryUsed()
+            memoryUsed: SystemReader.memoryUsed(),
+            pressure: SystemReader.memoryPressure()
         )
         if sample.gpu == nil, !hasLoggedMissingGPU {
             hasLoggedMissingGPU = true

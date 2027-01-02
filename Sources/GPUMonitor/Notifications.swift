@@ -12,6 +12,7 @@ struct PullRequestEvent: Equatable {
 func pullRequestEvents(
     mine: (old: PullRequestList?, new: PullRequestList?),
     watched: (old: PullRequestList?, new: PullRequestList?),
+    requested: (old: PullRequestList?, new: PullRequestList?) = (nil, nil),
     lastUpdated: Date?
 ) -> [PullRequestEvent] {
     var events: [PullRequestEvent] = []
@@ -40,10 +41,17 @@ func pullRequestEvents(
             }
         }
     }
+    if let old = requested.old, let new = requested.new {
+        let known = Set(old.nodes.map(\.id))
+        events += new.nodes.filter { !known.contains($0.id) }
+            .map { PullRequestEvent(title: "Review requested", body: $0.summary, url: $0.url) }
+    }
     if let old = watched.old, let new = watched.new, let lastUpdated {
         // Lists hold the 30 most recently updated, so an old pull request can appear for the
         // first time; only recently created ones are new. The margin allows for clock differences.
-        let known = Set((old.nodes + (mine.new?.nodes ?? [])).map(\.id))
+        // One that leaves the review requests, once reviewed, isn't new either.
+        let others = (mine.new?.nodes ?? []) + (requested.old?.nodes ?? []) + (requested.new?.nodes ?? [])
+        let known = Set((old.nodes + others).map(\.id))
         let opened = new.nodes.filter {
             !known.contains($0.id) && ($0.created ?? .distantPast) > lastUpdated.addingTimeInterval(-600)
         }
@@ -54,6 +62,49 @@ func pullRequestEvents(
         }
     }
     return events
+}
+
+/// Remembers which workflows are broken on each default branch. Comparing one refresh with the
+/// last isn't enough: while a new commit's runs are in progress, the old failure isn't listed.
+struct BranchAlerts {
+    private var failing: [String: Set<String>] = [:]
+    private var seen: Set<String> = []
+    private var hasBaseline = false
+
+    /// A workflow stays failed until it passes. The first call only records what is there.
+    mutating func events(for branches: [MainBranch], since lastChecked: Date?) -> [PullRequestEvent] {
+        var events: [PullRequestEvent] = []
+        for branch in branches {
+            let before = failing[branch.repo] ?? []
+            var now = before
+            var broke: [MainBranch.Run] = []
+            for run in branch.runs {
+                switch run.state {
+                case .failed: if now.insert(run.workflow).inserted { broke.append(run) }
+                case .passed: now.remove(run.workflow)
+                default: break
+                }
+            }
+            failing[branch.repo] = now
+            // A repo seen for the first time only counts if it broke since the last refresh.
+            if !seen.contains(branch.repo) {
+                let recent = (lastChecked ?? .distantFuture).addingTimeInterval(-600)
+                broke.removeAll { $0.started < recent }
+            }
+            seen.insert(branch.repo)
+            guard hasBaseline else { continue }
+            if let first = broke.first {
+                events.append(PullRequestEvent(
+                    title: "\(branch.branch) failed",
+                    body: "\(branch.repo): \(broke.map(\.workflow).joined(separator: ", "))", url: first.url))
+            } else if !before.isEmpty, now.isEmpty {
+                events.append(PullRequestEvent(
+                    title: "\(branch.branch) recovered", body: branch.repo, url: branch.runs.first?.url))
+            }
+        }
+        hasBaseline = true
+        return events
+    }
 }
 
 @MainActor

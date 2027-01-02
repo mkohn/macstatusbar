@@ -10,7 +10,7 @@ struct GPUMonitorApp: App {
 
     var body: some Scene {
         MenuBarExtra {
-            DropdownView(stats: delegate.stats, pulls: delegate.pulls)
+            DropdownView(stats: delegate.stats, pulls: delegate.pulls, updates: delegate.updates)
         } label: {
             BarLabel(readings: delegate.stats.bar, pulls: delegate.pulls)
         }
@@ -23,6 +23,7 @@ struct GPUMonitorApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     let stats = StatsModel()
     let pulls = PullRequestModel()
+    let updates = UpdateModel()
     private var window: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -34,7 +35,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     /// controls in a window, so Settings and Quit are always reachable.
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
         if window == nil {
-            let content = NSHostingController(rootView: DropdownView(stats: stats, pulls: pulls))
+            let content = NSHostingController(rootView: DropdownView(stats: stats, pulls: pulls, updates: updates))
             let window = NSWindow(contentViewController: content)
             window.title = "GPU Monitor"
             window.styleMask = [.titled, .closable]

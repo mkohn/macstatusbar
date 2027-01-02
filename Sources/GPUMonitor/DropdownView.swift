@@ -8,13 +8,16 @@ typealias LocalState<Value> = SwiftUI.State<Value>
 struct DropdownView: View {
     @ObservedObject var stats: StatsModel
     @ObservedObject var pulls: PullRequestModel
+    @ObservedObject var updates: UpdateModel
     @LocalState private var showSettings = false
+    @Environment(\.openURL) private var openURL
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             MetricRow(name: "CPU", history: readings(\.cpu), color: .blue)
             MetricRow(name: "GPU", history: readings(\.gpu), color: .purple, detail: gpuDetail)
-            MetricRow(name: "Memory", history: readings(\.memory), color: .green, detail: memoryDetail)
+            MetricRow(name: "Memory", history: readings(\.memory), color: .green, detail: memoryDetail,
+                      level: stats.latest?.pressure.map(MetricRow.Level.init))
             Divider()
             // Settings replaces the GitHub lists so the dropdown always fits on a laptop screen.
             if showSettings {
@@ -27,6 +30,13 @@ struct DropdownView: View {
                 }
             }
             Divider()
+            if let release = updates.available {
+                HStack {
+                    Text("Version \(release.version) is available").font(.caption)
+                    Spacer()
+                    Button("Download") { if GitHub.isWebLink(release.html_url) { openURL(release.html_url) } }
+                }
+            }
             HStack {
                 Button(showSettings ? "Hide Settings" : "Settings") { showSettings.toggle() }
                 Spacer()
@@ -37,7 +47,10 @@ struct DropdownView: View {
         .frame(width: 340)
         .background(VisibilityReader { view, visible in
             stats.setVisible(visible, view: view)
-            if visible { pulls.refreshIfOld() }
+            if visible {
+                pulls.refreshIfOld()
+                Task { await updates.checkIfOld() }
+            }
         })
     }
 
@@ -51,8 +64,13 @@ struct DropdownView: View {
 
     private var memoryDetail: String? {
         let gb = { (bytes: UInt64) in Double(bytes) / 1_073_741_824 }
+        let pressure = switch stats.latest?.pressure {
+        case .warning: " · Pressure elevated"
+        case .critical: " · Pressure critical"
+        default: ""
+        }
         return stats.latest?.memoryUsed.map {
-            String(format: "%.1f of %.0f GB", gb($0), gb(ProcessInfo.processInfo.physicalMemory))
+            String(format: "%.1f of %.0f GB", gb($0), gb(ProcessInfo.processInfo.physicalMemory)) + pressure
         }
     }
 }
@@ -103,13 +121,34 @@ struct MetricRow: View {
     let history: [(time: TimeInterval, value: Double?)]
     let color: Color
     var detail: String?
+    /// Overrides the level worked out from the value.
+    var level: Level?
+
+    enum Level {
+        case normal, elevated, high
+
+        init(_ pressure: MemoryPressure) {
+            self = switch pressure {
+            case .normal: .normal
+            case .warning: .elevated
+            case .critical: .high
+            }
+        }
+    }
 
     /// The bar, chart and number turn red from 80% up.
     nonisolated static func isHigh(_ value: Double?) -> Bool { (value ?? 0) >= 0.8 }
 
     private var value: Double? { history.last?.value }
-    private var isHigh: Bool { Self.isHigh(value) }
-    private var currentColor: Color { isHigh ? .red : color }
+    private var currentLevel: Level { level ?? (Self.isHigh(value) ? .high : .normal) }
+    private var isHigh: Bool { currentLevel == .high }
+    private var currentColor: Color {
+        switch currentLevel {
+        case .normal: color
+        case .elevated: .orange
+        case .high: .red
+        }
+    }
 
     var body: some View {
         VStack(spacing: 4) {
@@ -191,6 +230,25 @@ struct PullRequestsView: View {
                     .accessibilityLabel("Refresh pull requests")
             }
             if let problem = pulls.error ?? pulls.warning { WarningLabel(text: problem) }
+            // One scroll area for all the sections, so the dropdown still fits on a laptop screen.
+            // A scroll view has no natural height here, so only use one for long lists.
+            if rowCount > 6 {
+                ScrollView { lists.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 330)
+            } else {
+                lists
+            }
+        }
+    }
+
+    private var rowCount: Int {
+        [pulls.requested, pulls.mine, pulls.watched].map { $0?.nodes.count ?? 0 }.reduce(0, +)
+    }
+
+    private var lists: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let requested = pulls.requested, requested.issueCount > 0 {
+                section("Review requested", requested, showAuthor: true)
+            }
             if let mine = pulls.mine {
                 section("Opened by me", mine, showAuthor: false)
             } else if pulls.error == nil {
@@ -213,18 +271,10 @@ struct PullRequestsView: View {
         if list.nodes.isEmpty {
             Text(list.issueCount == 0 ? "None open" : "Unavailable").font(.caption).foregroundStyle(.tertiary)
         } else {
-            let rows = VStack(alignment: .leading, spacing: 8) {
-                ForEach(list.nodes) { PullRequestRow(pull: $0, showAuthor: showAuthor) }
-                if list.issueCount > list.nodes.count {
-                    Text("Showing \(list.nodes.count) of \(list.issueCount)")
-                        .font(.caption).foregroundStyle(.tertiary)
-                }
-            }
-            // A scroll view has no natural height here, so only use one for long lists.
-            if list.nodes.count > 4 {
-                ScrollView { rows.frame(maxWidth: .infinity, alignment: .leading) }.frame(height: 160)
-            } else {
-                rows
+            ForEach(list.nodes) { PullRequestRow(pull: $0, showAuthor: showAuthor) }
+            if list.issueCount > list.nodes.count {
+                Text("Showing \(list.nodes.count) of \(list.issueCount)")
+                    .font(.caption).foregroundStyle(.tertiary)
             }
         }
     }
@@ -242,7 +292,7 @@ struct PullRequestRow: View {
                     .help(checks.label).accessibilityLabel(checks.label)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(pull.title).lineLimit(1)
-                    Text(subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    subtitle.font(.caption).foregroundStyle(.secondary).lineLimit(1)
                 }
                 Spacer(minLength: 0)
             }
@@ -252,8 +302,16 @@ struct PullRequestRow: View {
         .help(pull.title)
     }
 
-    private var subtitle: String {
-        var parts = ["\(pull.repository.nameWithOwner) #\(pull.number)"]
+    /// What stops or allows a merge comes early, so a long line doesn't cut it off.
+    private var subtitle: Text {
+        var text = Text("\(pull.repository.nameWithOwner) #\(pull.number)")
+        switch pull.mergeState {
+        case .conflicts: text = text + Text(" · ") + Text("Merge conflicts").bold().foregroundColor(.red)
+        // Only yours: merging someone else's is usually their call.
+        case .ready where !showAuthor: text = text + Text(" · ") + Text("Ready to merge").bold().foregroundColor(.primary)
+        default: break
+        }
+        var parts: [String] = []
         if showAuthor, let author = pull.author { parts.append(author.login) }
         if pull.isDraft { parts.append("Draft") }
         switch pull.reviewDecision {
@@ -261,7 +319,7 @@ struct PullRequestRow: View {
         case "CHANGES_REQUESTED": parts.append("Changes requested")
         default: break
         }
-        return parts.joined(separator: " · ")
+        return parts.isEmpty ? text : text + Text(" · " + parts.joined(separator: " · "))
     }
 
     private var checks: (icon: String, color: Color, label: String) {
@@ -381,8 +439,8 @@ struct SettingsView: View {
                 Button("Add", action: add).disabled(newRepo.isEmpty || pulls.isAdding)
             }
             if let error = pulls.addError { WarningLabel(text: error) }
-            Toggle("Notify me about pull requests", isOn: Binding(get: { notifies }, set: { setNotifies($0) }))
-                .help("Checks finishing and reviews on yours, and new ones in watched repos")
+            Toggle("Notifications", isOn: Binding(get: { notifies }, set: { setNotifies($0) }))
+                .help("Checks and reviews on your pull requests, review requests, new pull requests, and failures on main")
             if let notifyError { WarningLabel(text: notifyError) }
             Toggle("Start at login", isOn: Binding(get: { startAtLogin }, set: { setLogin($0) }))
             if let loginError { WarningLabel(text: loginError) }
